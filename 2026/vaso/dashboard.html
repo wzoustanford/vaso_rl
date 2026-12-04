@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vasopressor IRL runs</title>
+<style>
+:root{--bg:#f6f6f3;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--line:#e1e0d9;--accent:#2f6fde;
+  --good:#0ca30c;--warn:#fab219;--crit:#d03b3b;--up:#006300;--down:#a82a2a}
+@media (prefers-color-scheme:dark){:root{--bg:#121211;--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--line:#2c2c2a;
+  --accent:#6fa1f5;--up:#0ca30c;--down:#ec835a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:none;margin:0;padding:16px 14px 60px}
+h1{font-size:20px;margin:0 0 2px}h2{font-size:15px;margin:26px 0 8px}.sub{color:var(--ink2)}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:16px 0 0;border-bottom:1px solid var(--line)}
+.tabs button{font:inherit;color:var(--ink2);background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;cursor:pointer}
+.tabs button.on{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:16px 0}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.tile b{display:block;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}.tile span{color:var(--ink2);font-size:12px}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;min-width:90px}.bar i{display:block;height:100%;background:var(--accent);border-radius:4px}
+.bar.done i{background:var(--good)}.bar.failed i{background:var(--crit)}.bar.big{height:12px;border-radius:6px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:12.5px}th,td{padding:5px 5px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+td.n,td.st{white-space:nowrap}td:first-child{min-width:120px}td.n .ci{display:block}td .sub{font-size:11.5px}table.wide{font-size:11.5px}table.wide th,table.wide td{padding:4px 3px}
+th{font-size:12px;font-weight:600;color:var(--ink2)}tr:last-child td{border-bottom:0}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+td.grp{font-weight:600;background:var(--bg);color:var(--ink2);font-size:12px}
+.st{font-size:12px;color:var(--ink2)}.st b{font-weight:600;margin-right:4px}.st.done b{color:var(--good)}.st.running b{color:var(--accent)}
+.st.failed b{color:var(--crit)}.st.stopped b{color:var(--warn)}.st.queued b{color:var(--muted)}
+.ci{color:var(--muted);font-size:11.5px}.up{color:var(--up)}.down{color:var(--down)}
+select{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.controls{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:0 0 8px;color:var(--ink2);font-size:13px}
+.notes{margin:0;padding:10px 14px 10px 30px}.notes li{margin:3px 0}.muted{color:var(--muted)}
+pre{white-space:pre-wrap;font-size:11px;color:var(--crit);margin:4px 0 0}
+</style></head><body><main>
+<h1>Vasopressor IRL runs</h1><div class="sub" id="head">loading…</div>
+<div class="tabs" id="tabs"></div><div id="body"></div>
+</main><script>
+// stored labels of earlier runs say "penalty"; the term is the conservative loss of conservative Q-learning (CQL). Rewritten for display only.
+const term=s=>String(s??"").replace(/\bconservative \(CQL\) penalty\b/g,"conservative loss of CQL").replace(/\b([Cc])onservative penalty\b/g,"$1onservative loss").replace(/\bCQL penalty\b/g,"conservative loss")
+  .replace(/\bpenalised runs\b/g,"CQL runs").replace(/\bpenalty strength\b/g,"conservative-loss weight").replace(/^Penalty, /,"Conservative loss (CQL), ")
+  .replace(/(?<!death )\bpenalty\b/g,"conservative loss").replace(/(?<!death )\bPenalty\b/g,"Conservative loss");
+const $=id=>document.getElementById(id), esc=s=>term(s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+let S=null, tab=null, sel={};
+try{tab=localStorage.getItem("tab");sel=JSON.parse(localStorage.getItem("settings")||"{}")}catch(e){}
+new URLSearchParams(location.search).forEach((v,k)=>{if(k==="tab")tab=v;else sel[k]=v});   // a link can preset the tab and the selectors
+const save=()=>{try{localStorage.setItem("tab",tab);localStorage.setItem("settings",JSON.stringify(sel))}catch(e){}};
+const dur=s=>s==null?"":s<90?Math.round(s)+" s":s<5400?(s/60).toFixed(1)+" min":(s/3600).toFixed(1)+" h";
+const ICON={done:"✓",running:"●",queued:"○",failed:"✕",stopped:"!"}, LABEL={done:"done",running:"running",queued:"queued",failed:"failed",stopped:"stopped"};
+const num=(v,d=2)=>v==null||Number.isNaN(v)?"":Number(v).toFixed(d);
+function frac(e){return e.state==="done"?1:e.max_epochs?Math.min(1,e.epochs/e.max_epochs):e.state==="running"?0.5:0}
+function expected(e,done){const g=done.filter(x=>x.kind===e.kind&&x.seconds);return g.length?g.reduce((a,x)=>a+x.seconds,0)/g.length:(e.est_seconds||240)}
+function metric(e){const r=e.result||{},l=e.last||{};const p=[];
+  if(r.best_epoch)p.push("best epoch "+r.best_epoch);
+  const loss=r.heldout_loss??l.heldout_loss??l.loss; if(loss!=null)p.push((r.heldout_loss!=null||l.heldout_loss!=null?"held-out loss ":"loss ")+num(loss,4));
+  if(r.summary)p.push(r.summary);return p.join(" · ")}
+function progress(t){const ex=t.experiments,done=ex.filter(e=>e.state==="done"),total=ex.length;
+  const spent=ex.reduce((a,e)=>a+(e.seconds||0),0);
+  const left=ex.filter(e=>e.state!=="done"&&e.state!=="failed").reduce((a,e)=>a+expected(e,done)*(1-(e.state==="running"?frac(e):0)),0);
+  const run=ex.find(e=>e.state==="running"),failed=ex.filter(e=>e.state==="failed").length;
+  const f=total?ex.reduce((a,e)=>a+frac(e),0)/total:0;
+  let h=`<div class="tiles"><div class="tile"><b>${done.length} / ${total}</b><span>experiments done</span></div>
+  <div class="tile"><b>${dur(spent)||"0 s"}</b><span>compute time so far</span></div>
+  <div class="tile"><b>${left?dur(left):"none"}</b><span>estimated time left</span></div>
+  <div class="tile"><b>${failed}</b><span>failed</span></div>
+  <div class="tile"><b>${t.runner_alive?"running":done.length===total&&total?"finished":"not running"}</b><span>${run?esc(run.name):"runner"}</span></div></div>
+  <div class="bar big ${done.length===total&&total?"done":""}"><i style="width:${(100*f).toFixed(1)}%"></i></div>`;
+  if(t.notes.length)h+=`<h2>Notes</h2><div class="card"><ul class="notes">${t.notes.map(n=>`<li>${esc(n.replace(/^[-*] /,""))}</li>`).join("")}</ul></div>`;
+  return h}
+function cell(v,d){if(!v||v.wis==null)return `<td class="n muted">n/a</td>`;const sig=v.ci&&(v.ci[0]>0||v.ci[1]<0),cls=sig?(v.diff>0?"up":"down"):"";
+  return `<td class="n" title="difference from clinicians ${num(v.diff,d)}, 95% interval [${num(v.ci?.[0],d)}, ${num(v.ci?.[1],d)}]">${num(v.wis,d)}<span class="ci ${cls}">${sig?(v.diff>0?"▲":"▼"):""}${v.diff>=0?"+":""}${num(v.diff,d)}</span></td>`}
+// Conservative Q-learning (CQL) tabs: one row per stage-2 reward with the alpha chosen on validation (the paper's Table 2), beside alpha = 0
+function alphaSummary(t,rows,clip,base,crow,clinSurv,selClip){
+  const exp=Object.fromEntries((t.experiments||[]).map(e=>[e.name,e])),alpha=r=>exp[r.name]?.alpha;
+  if(!rows.some(r=>alpha(r)>0))return "";
+  rows=rows.filter(r=>exp[r.name.replace(/_cql.*$/,"")]?.alpha===0);          // bases of the current plan only
+  const METH={ar:"AR",maxent:"MaxEnt",gcl:"GCL",iqlearn:"IQ-Learn"},nPen=(t.experiments||[]).filter(e=>e.alpha>0).length/Math.max(1,(t.experiments||[]).filter(e=>e.alpha===0).length);
+  const at=r=>{if(!r)return null;const cr=crow(r)[clip];return cr?{s:cr.survival,ess:cr.ess_frac,lo:cr.frac_at_lo}:base?{s:r.values.survival,ess:r.ess_frac,lo:r.frac_at_lo}:null};
+  const ess=v=>v==null?"":num(v,v<0.01?3:2),bad=v=>v&&v.ess<0.1;
+  const delta=v=>{if(!v||!v.s||v.s.diff==null)return `<td class="n muted">pending</td>`;const c=v.s.ci||[],sig=c[0]>0||c[1]<0,cls=sig?(v.s.diff>0?"up":"down"):"",sg=x=>(x>=0?"+":"")+num(x,1);
+    return `<td class="n"><span class="${cls}">${sg(v.s.diff)}</span> <span class="ci" style="display:inline">[${sg(c[0])}, ${sg(c[1])}]</span></td>`};
+  let x=`<h2>Conservative Q-learning: weight α of the conservative loss chosen on validation, one row per stage-2 reward</h2><div class="card"><table><tr><th>Stage-2 reward</th><th class="n">α chosen</th><th class="n" title="Share of test hours on which the greedy action equals the clinician's">Agree %</th>`+
+    `<th class="n" title="Effective sample size of the trajectory weights over the number of test patients">ESS/N</th><th class="n" title="Share of trajectory weights at the lower clip bound">At lower bound %</th><th class="n">Survival %</th><th class="n">Δ survival [95% CI]</th>`+
+    `<th class="n" style="border-left:1px solid var(--line)">No conservative loss (α = 0):<br>Δ survival</th><th class="n">α = 0:<br>ESS/N</th></tr>`;
+  const rank=g=>{const n=rows.find(r=>r.group===g).name.replace(/_cql.*$/,""),m=n.match(/^s2_([a-z]+)_(.*)$/)||[];     // paper order
+    return 10*["ref","ar","maxent","gcl","iqlearn"].indexOf(m[1])+(m[1]==="ref"?["terminal","cd","cd_total"].indexOf(m[2]):/^lam/.test(m[2]||"")?1:0)};
+  for(const g of [...new Set(rows.map(r=>r.group))].sort((a,b)=>rank(a)-rank(b))){
+    const rs=rows.filter(r=>r.group===g),ch=rs.find(r=>r.selected),z=rs.find(r=>alpha(r)===0),v=at(ch),v0=at(z),agr=ch&&exp[ch.name]?.result?.agreement_with_clinicians;
+    const shade=bad(v)?' style="background:var(--bg)"':"",flag=bad(v)?" †":v&&v.lo>=0.99?" ‡":"";
+    const mth=METH[(rs[0].name.match(/^s2_([a-z]+)_/)||[])[1]],lbl=g.replace(/^Stage 2 reward: /,"").replace(/ \(s2_[^)]*\)$/,""),nDone=rs.filter(r=>alpha(r)>0).length;
+    x+=`<tr${shade}><td>${esc(mth&&!lbl.includes(mth)&&!/autoregressive/.test(lbl)?mth+" "+lbl:lbl)}${flag}</td><td class="n"><b>${ch?num(alpha(ch),alpha(ch)<0.1?2:alpha(ch)<1?1:0):"pending"}</b>${ch&&nDone<nPen?`<span class="ci">${nDone} of ${nPen} done</span>`:""}</td>`+
+      `<td class="n">${agr==null?"":num(100*agr,0)}</td><td class="n"><b>${v?ess(v.ess):""}</b></td><td class="n">${v?num(100*v.lo,0):""}</td><td class="n">${v&&v.s?num(v.s.wis,1):""}</td>${delta(v)}`+
+      `<td class="n" style="border-left:1px solid var(--line)">${v0&&v0.s?(v0.s.diff>=0?"+":"")+num(v0.s.diff,1):""}</td><td class="n${bad(v0)||(v0&&v0.lo>=0.99)?" muted":""}">${v0?ess(v0.ess)+(bad(v0)?" †":v0.lo>=0.99?" ‡":""):""}</td></tr>`}
+  return x+`</table></div><div class="sub" style="margin-top:6px;font-size:12px">UPMC test set, clip percentiles ${esc(clip==="none"?"none":clip.replace("/"," / "))} (selector above); observed survival ${num(clinSurv,1)}%. `+
+    `For each reward, α ∈ {0.01, 0.1, 1, 10} is the value with the highest WIS estimate of survival on the UPMC validation half at clip ${esc(selClip.replace("/"," / "))} (the rule used for λ; ESS/N is not checked in the selection); `+
+    `λ is that of the reward's row without the conservative loss. Green or red Δ: the 95% bootstrap interval excludes zero. † shaded: ESS/N below 0.1, no usable estimate. ‡: 99% or more of the weights at the lower bound, so the estimate is close to the plain average.</div>`}
+const NAME={surrogate:"linear classifier fit to the greedy actions (legacy code)",softmax:"softmax over the Q-values",eps:"greedy action with probability 0.99"};
+function results(t){const T=t.table;if(!T||!T.rows||!T.rows.length)return `<h2>Results</h2><div class="card"><table><tr><td class="muted">No policy has been evaluated yet. Rows appear here as experiments finish.</td></tr></table></div>`;
+  const s=sel;let ctl="";                       // one set of selections, shared by every tab
+  for(const [k,opt] of Object.entries(T.settings||{})){if(!opt.values.includes(s[k]))s[k]=opt.default;
+    ctl+=`<label>${esc(opt.label)} <select data-k="${k}">${opt.values.map(v=>`<option value="${esc(v)}" ${v===s[k]?"selected":""}>${esc(NAME[v]||v)}</option>`).join("")}</select></label>`}
+  const rows=T.rows.filter(r=>Object.entries(T.settings||{}).every(([k])=>r[k]==null||r[k]===s[k]));
+  const C=t.clip,clips=C&&C.clips.length?C.clips:null,COLS=[{key:"cd",label:"CD reward (no terminal)",help:"WIS estimate of the return of the clinician-designed reward without its terminal component (sum over the stay, undiscounted); below it, the difference from the clinicians' observed return"},
+    {key:"cd_total",label:"CD + terminal reward",help:"WIS estimate of the return of the clinician-designed reward with the terminal reward (-20 at death); below it, the difference from the clinicians' observed return"},
+    {key:"aux",label:"Auxiliary reward",help:"WIS estimate of the return of the auxiliary reward this policy was trained with, in that reward's own units"}],
+    cols=COLS.filter(c=>T.columns.some(x=>x.key===c.key)),BASE=T.clip||"0.5/99.5",who=r=>`${esc(r.label)}${r.selected?' <span class="muted">(chosen on validation)</span>':""}<div class="sub">${esc(r.trained_on)}</div>`;
+  const cname=c=>c==="none"?"no clipping":c.replace("/"," / "),chead=c=>c==="none"?"none":c.replace("/","<br>");
+  if(clips){if(!clips.includes(s.clip))s.clip=clips.includes(BASE)?BASE:clips[0];
+    ctl+=`<label>Clip percentiles <select data-k="clip">${clips.map(v=>`<option value="${esc(v)}" ${v===s.clip?"selected":""}>${esc(cname(v))}</option>`).join("")}</select></label>`}
+  const clip=clips?s.clip:BASE,crow=r=>clips?(C.rows[`${r.name}|${r.pi_clin}|${r.pi_model||"own"}`]||{}):{};
+  const ncol=1+cols.length+4;
+  const using=`clinician policy ${esc(s.pi_clin)} · Q-learning rows: ${esc(NAME[s.pi_model]||s.pi_model)}`;
+  let h=`<h2>Results on the UPMC test set (weighted importance sampling, ${clip==="none"?"no clipping":"clip percentiles "+esc(cname(clip))})</h2><div class="controls">${ctl}<span class="muted">These three settings apply to every tab and every table. The second changes only how Q-learning policies are evaluated, not how they were trained; rows without stage 2 always use the softmax of the model itself.</span></div>${alphaSummary(t,rows,clip,clip===BASE,crow,T.clinician?.survival,BASE)}${rows.some(r=>(t.experiments||[]).some(e=>e.name===r.name&&e.alpha>0))?"<h2>Every run</h2>":""}<div class="card"><table><tr><th>Policy</th><th class="n" title="Estimated survival, from the terminal reward; below it, the difference from observed survival">Survival %</th>`;
+  for(const c of cols)h+=`<th class="n" title="${esc(c.help||"")}">${esc(c.label)}</th>`;
+  h+=`<th class="n" title="Effective sample size of the trajectory weights over the number of test patients">ESS/N</th><th class="n" title="Effective sample size of the clipped hourly ratios over the number of hourly steps (the per-transition figure of the earlier code)">ESS/N steps</th><th class="n" title="Share of trajectory weights at the lower / upper clip bound">at bounds</th></tr>`;
+  if(T.clinician){h+=`<tr><td>Clinicians (observed)</td><td class="n">${num(T.clinician.survival,1)}</td>`;for(const c of cols)h+=`<td class="n">${num(T.clinician[c.key],1)}</td>`;
+    h+=`<td></td><td></td><td></td></tr>`}
+  const pend=`<td class="n muted">pending</td>`;
+  let g=null;for(const r of rows){if(r.group!==g){g=r.group;h+=`<tr><td class="grp" colspan="${ncol}">${esc(g)}</td></tr>`}
+    const cr=crow(r)[clip],base=clip===BASE;
+    h+=`<tr><td>${who(r)}</td>`+(cr?cell(cr.survival,1):base?cell(r.values.survival,1):pend);
+    for(const c of cols){const has=r.values[c.key]!=null;h+=!has?cell(null):cr&&cr[c.key]?cell(cr[c.key],1):base?cell(r.values[c.key],1):pend}
+    if(cr)h+=`<td class="n">${num(cr.ess_frac,clip==="none"?4:3)}</td><td class="n">${num(cr.ess_frac_steps,3)}</td><td class="n">${num(cr.frac_at_lo,2)} / ${num(cr.frac_at_hi,2)}</td></tr>`;
+    else if(base)h+=`<td class="n">${num(r.ess_frac,3)}</td><td></td><td class="n">${num(r.frac_at_lo,2)} / ${num(r.frac_at_hi,2)}</td></tr>`;
+    else h+=pend+pend+pend+`</tr>`}
+  h+=`</table></div><div class="sub" style="margin-top:6px;font-size:12px">Every column uses the clip setting selected above: each step ratio is clipped at the two percentiles, then the trajectory product is clipped to the same bounds. Each cell: estimated value under the policy and, below it, the difference from the clinicians' observed value; ▲ or ▼ marks a 95% bootstrap interval that excludes zero (hover for the interval). ${esc(T.footnote||"")}</div>`;
+  if(clips){const head=clips.map(c=>`<th class="n">${chead(esc(c))}</th>`).join("");
+    const block=(title,note,f)=>{let x=`<h2>${title} <span class="muted" style="font-weight:400;font-size:12px">· ${using}</span></h2><div class="card"><table class="wide"><tr><th>Policy</th>${head}</tr>`,g=null;
+      for(const r of rows){if(r.group!==g){g=r.group;x+=`<tr><td class="grp" colspan="${1+clips.length}">${esc(g)}</td></tr>`}
+        const cr=crow(r);x+=`<tr><td>${who(r)}</td>${clips.map(c=>cr[c]?f(cr[c],c):pend).join("")}</tr>`}
+      return x+`</table></div><div class="sub" style="margin-top:6px;font-size:12px">${note}</div>`};
+    h+=block("Clipping analysis: trajectory ESS/N at each clip setting","Effective sample size over the number of test patients, then in brackets the share of trajectory weights at the lower clip bound. With no clipping the bracket is the share of weights that are exactly zero. A value near 1 with all weights at the lower bound means every patient got the same weight, so the estimate is the plain average.",
+      (v,c)=>`<td class="n">${num(v.ess_frac,c==="none"?4:3)}<span class="ci">(${num(v.frac_at_lo,2)})</span></td>`);
+    h+=block("Clipping analysis: per-step ESS/N at each clip setting","Effective sample size of the clipped hourly ratios over the number of hourly steps. This is the per-transition figure of the earlier code; it does not describe the trajectory weights that the survival estimate uses.",
+      (v)=>`<td class="n">${num(v.ess_frac_steps,3)}</td>`);
+    h+=block("Clipping analysis: estimated survival % at each clip setting","Estimated survival, then the difference from observed survival; ▲ or ▼ marks a 95% bootstrap interval that excludes zero (hover for the interval).",(v)=>cell(v.survival,1));
+    const ret="Estimated return and, below it, the difference from the clinicians' observed return; ▲ or ▼ marks a 95% bootstrap interval that excludes zero (hover for the interval). Returns are sums over the stay, undiscounted.";
+    h+=block("Clipping analysis: CD reward (no terminal) at each clip setting",ret,(v)=>cell(v.cd,1));
+    h+=block("Clipping analysis: CD + terminal reward at each clip setting",ret,(v)=>cell(v.cd_total,1))}
+  return h}
+function experiments(t){let h=`<h2>Experiments</h2><div class="card"><table><tr><th>Experiment</th><th>Status</th><th style="width:22%">Progress</th><th class="n">Epochs</th><th>Detail</th><th class="n">Time</th></tr>`,g=null;
+  for(const e of t.experiments){if(e.group!==g){g=e.group;h+=`<tr><td class="grp" colspan="6">${esc(g)}</td></tr>`}
+    h+=`<tr><td title="${esc(e.note||"")}">${esc(e.label||e.name)}</td><td class="st ${e.state}"><b>${ICON[e.state]}</b>${LABEL[e.state]}</td>
+    <td><div class="bar ${e.state}"><i style="width:${(100*frac(e)).toFixed(0)}%"></i></div></td>
+    <td class="n">${e.max_epochs?e.epochs+" / "+e.max_epochs:""}</td><td class="sub">${esc(metric(e))}${e.error?`<pre>${esc(e.error)}</pre>`:""}</td><td class="n">${dur(e.seconds)}</td></tr>`}
+  return h+`</table></div>`}
+let shown="";
+function render(){if(!S)return;const tabs=S.tabs;if(!tabs.length){$("body").innerHTML='<p class="sub">No runs yet.</p>';return}
+  if(!tabs.find(t=>t.name===tab))tab=tabs[0].name;
+  $("head").textContent=`Laptop GPU · one tab per batch of experiments · updated ${new Date(S.time*1000).toLocaleTimeString()}`;
+  const t=tabs.find(x=>x.name===tab);
+  const top=tabs.map(t=>`<button class="${t.name===tab?"on":""}" data-t="${esc(t.name)}">${esc(t.title)}</button>`).join("");
+  const body=`<p class="sub">${esc(t.description)}</p>`+progress(t)+results(t)+experiments(t);
+  if(top+body===shown)return;                                  // nothing changed: leave the page (and its scroll position) alone
+  const same=shown.startsWith(top),x=window.scrollX,y=window.scrollY,side=[...document.querySelectorAll(".card")].map(c=>c.scrollLeft);
+  shown=top+body;$("tabs").innerHTML=top;$("body").innerHTML=body;
+  if(same){document.querySelectorAll(".card").forEach((c,i)=>{if(side[i])c.scrollLeft=side[i]});window.scrollTo(x,y)}
+  save()}
+document.addEventListener("click",e=>{const b=e.target.closest("[data-t]");if(b){tab=b.dataset.t;render()}});
+document.addEventListener("change",e=>{const k=e.target.dataset.k;if(k){sel[k]=e.target.value;render()}});
+async function poll(){try{S=await (await fetch("/status.json")).json();if(!document.querySelector("select:focus"))render()}catch(e){$("head").textContent="server not reachable"}}
+let last=0;async function tick(){const busy=!S||S.tabs.some(t=>t.runner_alive);if(Date.now()-last>=(busy?5000:60000)-500){last=Date.now();await poll()}}
+tick();setInterval(tick,5000);
+</script></body></html>

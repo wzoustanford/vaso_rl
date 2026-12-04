@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Small architectures</title>
+<style>
+:root{--bg:#f6f6f3;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--line:#e1e0d9;--grid:#ecebe6;
+  --s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#6250d6;--up:#006300;--down:#a82a2a;--accent:#2f6fde}
+@media (prefers-color-scheme:dark){:root{--bg:#121211;--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#8d8c86;--line:#2c2c2a;
+  --grid:#242422;--s1:#5b9cec;--s2:#f08a5d;--s3:#3cc48f;--s4:#f2b632;--s5:#9a8cf0;--up:#4fc46a;--down:#ec835a;--accent:#6fa1f5}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{padding:16px 14px 60px}h1{font-size:20px;margin:0 0 2px}h2{font-size:15px;margin:24px 0 8px}h3{font-size:13px;margin:0 0 4px;font-weight:600}
+.sub{color:var(--ink2)}.muted{color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:14px 0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.card b{font-weight:600}.st{font-size:12px}.st.done{color:var(--up)}.st.running{color:var(--accent)}.st.stopped{color:var(--down)}
+.key{display:inline-block;width:18px;height:0;border-top:2px solid;vertical-align:middle;margin-right:4px}
+.legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--ink2);font-size:12px;margin:0 0 8px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media (max-width:820px){.grid3,.grid2{grid-template-columns:minmax(0,1fr)}}
+.chart{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 10px;position:relative}
+svg{width:100%;height:auto;display:block}svg text{fill:var(--ink2);font-size:10px}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:5px 7px;font-size:11.5px;
+  box-shadow:0 2px 6px rgba(0,0,0,.12);white-space:nowrap;font-variant-numeric:tabular-nums}
+.tbl{background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
+th,td{padding:5px 7px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th{color:var(--ink2);font-weight:600;font-size:12px}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}tr:last-child td{border-bottom:0}
+.ci{display:block;color:var(--muted);font-size:11px}.up{color:var(--up)}.down{color:var(--down)}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:12px 0 0}.tabs button{font:inherit;color:var(--ink2);background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;cursor:pointer}
+.tabs button.on{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+</style></head><body><main>
+<h1>Small architectures</h1>
+<div class="sub" id="head">loading…</div>
+<div class="tabs" id="tabs"></div>
+<div class="cards" id="cards"></div>
+<div id="body"></div>
+</main><script>
+const $=id=>document.getElementById(id),esc=s=>String(s??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const fmt=(v,d=2)=>v==null||!isFinite(v)?"":Number(v).toFixed(d),sgn=(v,d=1)=>v==null?"":(v>=0?"+":"")+Number(v).toFixed(d);
+const COLOR={w32:"var(--s1)",w16:"var(--s2)",w8:"var(--s3)",w4:"var(--s4)",dnn:"var(--s5)"},ARCH={...Object.fromEntries([32,16,8,4].map(n=>["w"+n,`width ${n}, 2 layers, ff ${n}, 2 heads`])),dnn:"per-step MLP of the earlier papers: [state, one-hot action] → 128 → 128 → 64 → 1"};
+const TAUC={0.5:"var(--s1)",0.1:"var(--s2)",0.01:"var(--s3)"};
+// a run's line: colour by architecture, or for the tuning grid colour by target update rate and dashes for learning rate 1e-4
+// within a tab: colour by whichever of architecture or target update rate varies; dashes for every learning rate below the largest
+const sty=r=>r.tau!=null?{name:`${VARY.arch?arch(r)+" · ":""}τ ${r.tau} · lr ${r.lr}`,color:VARY.arch?COLOR[arch(r)]:TAUC[r.tau],dash:VARY.lrs.indexOf(r.lr)}:{name:arch(r),color:COLOR[arch(r)],dash:false};
+const LEGACY_TXT="earlier papers' evaluation: clinician model and policy = logistic regressions on the current state fit to the training cohort (clinicians' actions; the policy's greedy actions), clip 0.1 / 99.9";
+const COH=[["train","Training cohort (eICU + MIMIC-IV)"],["val","UPMC validation"],["test","UPMC test"]];
+const REW=[["survival","Survival (points)",1],["cd","CD reward, no terminal",1],["cd_total","CD + terminal reward",1]];
+let S=null,R=[],cur=0,MARK=null,VARY={};const DASH=["","5 3","1.5 2.5"],KEY=["solid","dashed","dotted"];try{cur=+localStorage.getItem("archtab")||0}catch(e){}
+{const q=new URLSearchParams(location.search).get("tab");if(q!=null)cur=+q}            // ?tab=1 opens the second tab
+// one line chart: series = [{name, color, dash, pts:[[x,y],...]}]; hover shows every series at the nearest epoch
+function chart(title,series,{zero=false,d=2,ylim=null}={}){
+  const W=360,H=190,L=44,R=8,T=8,B=24,pts=series.flatMap(s=>s.pts);
+  if(!pts.length)return `<div class="chart"><h3>${esc(title)}</h3><div class="muted" style="font-size:12px">no data yet</div></div>`;
+  let x0=Math.min(...pts.map(p=>p[0])),x1=Math.max(...pts.map(p=>p[0])),y0=Math.min(...pts.map(p=>p[1])),y1=Math.max(...pts.map(p=>p[1]));
+  if(ylim){y0=ylim[0];y1=ylim[1]}                                   // shared y-axis across panels
+  if(zero){y0=Math.min(y0,0);y1=Math.max(y1,0)}if(x1===x0)x1=x0+1;if(y1===y0){y0-=1;y1+=1}const pad=(y1-y0)*.06;y0-=pad;y1+=pad;
+  const X=x=>L+(x-x0)/(x1-x0)*(W-L-R),Y=y=>T+(1-(y-y0)/(y1-y0))*(H-T-B);
+  const ticks=n=>Array.from({length:n},(_,i)=>y0+(y1-y0)*i/(n-1));
+  let g=ticks(5).map(v=>`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${L-4}" y="${Y(v)+3}" text-anchor="end">${fmt(v,Math.abs(y1-y0)<2?3:Math.abs(y1-y0)<20?2:1)}</text>`).join("");
+  g+=[x0,(x0+x1)/2,x1].map(v=>`<text x="${X(v)}" y="${H-8}" text-anchor="middle">${Math.round(v)}</text>`).join("");
+  if(zero&&y0<0&&y1>0)g+=`<line x1="${L}" x2="${W-R}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--muted)" stroke-dasharray="2 3"/>`;
+  if(MARK!=null&&MARK>x0&&MARK<x1)g+=`<line x1="${X(MARK)}" x2="${X(MARK)}" y1="${T}" y2="${H-B}" stroke="var(--muted)" stroke-dasharray="4 3"/><text x="${X(MARK)+3}" y="${T+9}">resumed</text>`;
+  const lines=series.map(s=>s.pts.length?`<polyline fill="none" stroke="${s.color}" stroke-width="2" ${s.dash?`stroke-dasharray="${DASH[s.dash===true?1:s.dash]}"`:""} points="${s.pts.map(p=>X(p[0])+","+Y(p[1])).join(" ")}"/>`
+    +s.pts.slice(-1).map(p=>`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3" fill="${s.color}"/>`).join(""):"").join("");
+  const id="c"+Math.random().toString(36).slice(2);
+  window.CH=window.CH||{};window.CH[id]={series,X,x0,x1,L,R,W,d};
+  return `<div class="chart" data-c="${id}"><h3>${esc(title)}</h3><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${g}${lines}<line class="hair" x1="0" x2="0" y1="${T}" y2="${H-B}" stroke="var(--muted)" visibility="hidden"/></svg><div class="tip" hidden></div></div>`}
+document.addEventListener("mousemove",e=>{const el=e.target.closest(".chart[data-c]");document.querySelectorAll(".chart .tip").forEach(t=>{if(!el||!el.contains(t)){t.hidden=true;t.parentNode.querySelector(".hair")?.setAttribute("visibility","hidden")}});
+  if(!el)return;const c=window.CH[el.dataset.c],svg=el.querySelector("svg"),r=svg.getBoundingClientRect(),sx=(e.clientX-r.left)/r.width*c.W;
+  const xs=[...new Set(c.series.flatMap(s=>s.pts.map(p=>p[0])))];if(!xs.length)return;
+  const x=xs.reduce((a,b)=>Math.abs(c.X(b)-sx)<Math.abs(c.X(a)-sx)?b:a),tip=el.querySelector(".tip"),hair=svg.querySelector(".hair");
+  hair.setAttribute("x1",c.X(x));hair.setAttribute("x2",c.X(x));hair.setAttribute("visibility","visible");
+  tip.innerHTML=`<b>epoch ${x}</b><br>`+c.series.map(s=>{const p=s.pts.find(q=>q[0]===x);return p?`<span class="key" style="border-color:${s.color};border-top-style:${KEY[s.dash===true?1:+s.dash||0]}"></span>${esc(s.name)} ${fmt(p[1],c.d)}`:""}).filter(Boolean).join("<br>");
+  tip.hidden=false;const left=e.clientX-el.getBoundingClientRect().left+12;tip.style.left=Math.min(left,el.clientWidth-tip.offsetWidth-4)+"px";tip.style.top="28px"});
+const runsOf=k=>R.filter(r=>r.kind===k),arch=r=>r.name.split("_")[1];
+const evalRows=r=>r.rows.filter(x=>x.val_wis);
+const ser=(runs,f,extra={})=>runs.map(r=>({...sty(r),pts:evalRows(r).map(x=>[x.epoch,f(x)]).filter(p=>p[1]!=null&&isFinite(p[1])),...extra}));
+const legend=(runs,more="")=>runs.some(r=>r.tau!=null)?`<div class="legend">${VARY.arch?[...new Set(runs.map(arch))].map(w=>`<span><span class="key" style="border-color:${COLOR[w]}"></span>${w}: ${ARCH[w]}</span>`).join(""):Object.entries(TAUC).map(([t,c])=>`<span><span class="key" style="border-color:${c}"></span>target update rate ${t}</span>`).join("")}${VARY.lrs.map((l,i)=>`<span><span class="key" style="border-color:var(--ink2);border-top-style:${KEY[i]}"></span>learning rate ${l}</span>`).join("")}${VARY.arch?"":`<span>${ARCH.w32}</span>`}</div>`
+  :`<div class="legend">${runs.map(r=>`<span><span class="key" style="border-color:${COLOR[arch(r)]}"></span>${arch(r)}: ${ARCH[arch(r)]}</span>`).join("")}${more}</div>`;
+function wisCharts(runs,suf=""){let h="";const ok=x=>x[(suf?"test":"val")+"_wis"+suf],sr=(f)=>runs.map(r=>({...sty(r),pts:evalRows(r).filter(ok).map(x=>[x.epoch,f(x)])}));
+  for(const [k,label] of REW)h+=`<div class="grid2">${["val","test"].map(sp=>chart(`${label}: WIS minus observed, ${sp==="val"?"UPMC validation":"UPMC test"}`,sr(x=>x[sp+"_wis"+suf][k].diff),{zero:true,d:1})).join("")}</div><div style="height:10px"></div>`;
+  if(!runs.some(r=>r.tau!=null))h+=`<div class="grid2">${["val","test"].map(sp=>chart(`ESS/N of the trajectory weights, ${sp==="val"?"UPMC validation":"UPMC test"}`,sr(x=>x[sp+"_wis"+suf].diagnostics.ess_frac),{d:3})).join("")}</div>`;
+  return h}
+function section(kind){const runs=runsOf(kind);if(!runs.length)return"";let h="";MARK=runs.find(r=>r.resumed_at)?.resumed_at??null;
+  const grid=runs.some(r=>r.tau!=null);
+  if(kind==="q"&&grid){
+    const uniq=f=>[...new Set(runs.map(f))].join(", ");
+    h+=`<h2>Q-learning on CD + terminal: ${VARY.arch?"widths "+uniq(r=>arch(r).slice(1)):"width 32"} · target update rate ${uniq(r=>r.tau)} · learning rate ${uniq(r=>r.lr)} (no penalty, ${MARK?`epochs 1–${MARK} then continued to ${runs[0].max_total}; the optimizer state restarts at epoch ${MARK+1}`:`${runs[0].max_total} epochs`})</h2>`+legend(runs);
+    h+=`<div class="grid2">${chart("Training loss (mean over the epoch's batches)",runs.map(r=>({...sty(r),pts:r.rows.map(x=>[x.epoch,x.loss])})))}${chart("Agreement with clinicians, UPMC test (%)",ser(runs,x=>100*x.test_agree),{d:1})}</div><div style="height:10px"></div>`;
+    h+=`<div class="grid3">${COH.map(([c,l])=>chart(`Q of the clinician's action: ${l}`,ser(runs,x=>x[c+"_q_logged"]))).join("")}</div><div style="height:10px"></div>`;
+    h+=`<div class="grid3">${COH.map(([c,l])=>chart(`Max Q minus Q of the clinician's action: ${l}`,ser(runs,x=>x[c+"_q_max"]-x[c+"_q_logged"]))).join("")}</div><div style="height:10px"></div>`;
+    h+=`<div class="grid3">${COH.map(([c,l])=>chart(`TD loss: ${l}`,ser(runs,x=>x[c+"_loss"]))).join("")}</div><div style="height:10px"></div>`;
+  }else if(kind==="q"){
+    h+=`<h2>${MARK?`Q-learning on CD + terminal, continued to epoch ${MARK+100} (no penalty; epochs ${MARK+1}–${MARK+100} resume from the epoch-${MARK} weights with a fresh optimizer state)`:"Q-learning on CD + terminal (no penalty, 100 epochs)"}</h2>`+legend(runs,`<span><span class="key" style="border-color:var(--ink2)"></span>Q of the clinician's action</span><span><span class="key" style="border-color:var(--ink2);border-top-style:dashed"></span>max over actions</span>`);
+    h+=`<div class="grid2">${chart("Training loss (mean over the epoch's batches)",runs.map(r=>({name:arch(r),color:COLOR[arch(r)],pts:r.rows.map(x=>[x.epoch,x.loss])})))}${chart("Agreement with clinicians, UPMC test (%)",ser(runs,x=>100*x.test_agree),{d:1})}</div><div style="height:10px"></div>`;
+    h+=`<div class="grid3">${COH.map(([c,l])=>chart(`Q-value: ${l}`,[...ser(runs,x=>x[c+"_q_logged"]),...ser(runs,x=>x[c+"_q_max"],{dash:true}).map(s=>({...s,name:s.name+" max"}))])).join("")}</div><div style="height:10px"></div>`;
+    h+=`<div class="grid3">${COH.map(([c,l])=>chart(`TD loss: ${l}`,ser(runs,x=>x[c+"_loss"]))).join("")}</div><div style="height:10px"></div>`;
+  }else{
+    h+=`<h2>Autoregressive imitation of training-cohort survivors (early stopping on 10% held out)</h2>`+legend(runs,`<span><span class="key" style="border-color:var(--ink2)"></span>training cohort: survivors the model was fitted to (90%)</span><span><span class="key" style="border-color:var(--ink2);border-top-style:dashed"></span>training cohort: survivors held out (10%)</span>`);
+    // the three losses on one y-axis, from epoch 10 (epoch 1 is near 2.0-2.5 and would flatten the rest)
+    const from=10,trn=ser(runs,x=>x.epoch>=from?x.train_loss:null).map(s=>({...s,name:s.name+" fitted"})),
+      hld=runs.map(r=>({...sty(r),name:arch(r)+" held out",dash:true,pts:r.rows.filter(x=>x.epoch>=from).map(x=>[x.epoch,x.heldout_loss])})),
+      up=c=>ser(runs,x=>x.epoch>=from?x[c+"_loss"]:null),vals=[...trn,...hld,...up("val"),...up("test")].flatMap(s=>s.pts.map(p=>p[1])),
+      ylim=vals.length?[Math.min(...vals),Math.max(...vals)]:null;
+    h+=`<div class="grid3">${chart(`Loss on the training cohort (survivors), from epoch ${from}`,[...trn,...hld],{d:3,ylim})}${chart(`Loss on UPMC validation (all patients), from epoch ${from}`,up("val"),{d:3,ylim})}${chart(`Loss on UPMC test (all patients), from epoch ${from}`,up("test"),{d:3,ylim})}</div>`;
+    h+=`<div class="sub" style="font-size:12px;margin:6px 0 10px">Loss: cross-entropy of the clinician's action per hour (lower is better), measured without dropout; the three panels share one y-axis. Fitted and held out are survivors of the training hospitals (eICU, MIMIC-IV); UPMC is another health system and includes patients who died. The held-out line is logged every epoch, the others every 10 epochs.</div>`;
+    h+=`<div class="grid2">${chart("Agreement with clinicians, UPMC test (%)",ser(runs,x=>100*x.test_agree),{d:1})}</div><div style="height:10px"></div>`}
+  h+=`<h2 style="font-size:13.5px">WIS in the setting of the main table (transformer clinician model fit on UPMC validation, softmax over Q, clip 2.5 / 97.5)</h2>`+wisCharts(runs);
+  if(runs.some(r=>evalRows(r).some(x=>x.test_wis_legacy)))h+=`<h2 style="font-size:13.5px">WIS in the ${LEGACY_TXT}</h2>`+wisCharts(runs,"_legacy");
+  return h}
+function cell(v){if(!v)return`<td></td>`;const sig=v.ci&&(v.ci[0]>0||v.ci[1]<0),cls=sig?(v.diff>0?"up":"down"):"";
+  return `<td title="95% interval [${fmt(v.ci?.[0],1)}, ${fmt(v.ci?.[1],1)}]">${fmt(v.wis,1)}<span class="ci ${cls}">${sig?(v.diff>0?"▲":"▼"):""}${sgn(v.diff)} [${sgn(v.ci?.[0])}, ${sgn(v.ci?.[1])}]</span></td>`}
+function table(){let h=`<h2>Results (final when finished, otherwise the latest snapshot)</h2><div class="tbl"><table><tr><th>Run</th><th>Cohort</th><th>Epoch</th><th>Survival %</th><th>CD reward (no terminal)</th><th>CD + terminal</th><th>ESS/N</th><th>at bounds</th><th>Agreement</th></tr>`;
+  const obs=R.flatMap(r=>evalRows(r)).slice(-1)[0];
+  if(obs)for(const sp of["val","test"]){const w=obs[sp+"_wis"];h+=`<tr><td>Clinicians (observed)</td><td>${sp==="val"?"UPMC validation":"UPMC test"}</td><td></td><td>${fmt(w.survival.clinician,1)}</td><td>${fmt(w.cd.clinician,1)}</td><td>${fmt(w.cd_total.clinician,1)}</td><td></td><td></td><td></td></tr>`}
+  for(const r of R){const f=r.result?.final||evalRows(r).slice(-1)[0];if(!f)continue;const ep=r.result?(r.kind==="ar"?`best ${r.result.best_epoch}`:`${r.result.epochs_total??r.result.epochs_run}`):`${f.epoch} (running)`;
+    for(const [suf,what] of [["",""],["_legacy"," · earlier papers' evaluation"]])for(const sp of["val","test"]){const w=f[sp+"_wis"+suf];if(!w)continue;const dg=w.diagnostics;
+      h+=`<tr><td>${esc(r.label)}${what}</td><td>${sp==="val"?"UPMC validation":"UPMC test"}</td><td>${ep}</td>${cell(w.survival)}${cell(w.cd)}${cell(w.cd_total)}<td>${fmt(dg.ess_frac,3)}</td><td>${fmt(dg.frac_at_lo,2)} / ${fmt(dg.frac_at_hi,2)}</td><td>${fmt(100*f[sp+"_agree"],1)}%</td></tr>`}}
+  return h+`</table></div><div class="sub" style="font-size:12px;margin-top:6px">WIS over trajectories with the clinician model fit on UPMC validation (clin_transformer_val), clip percentiles 2.5 / 97.5 for hourly ratios and trajectory weights. Q-learning policies: softmax over Q; imitation: the model's own softmax. Each cell: estimate, then difference from observed with 95% bootstrap interval (1,000 resamples at the end, 100 during training); ▲▼ mark intervals that exclude zero. Returns are summed over the stay, undiscounted. Snapshots at epoch 1 and every 10 epochs; the validation numbers use a clinician model fit on the same patients. One seed.</div>`}
+function render(){if(!S||!S.tabs.length)return;if(cur>=S.tabs.length)cur=0;R=S.tabs[cur].runs;
+  const lrs=[...new Set(R.map(r=>r.lr).filter(x=>x!=null))].sort((a,b)=>b-a);VARY={arch:new Set(R.map(arch)).size>1,lrs,lrTop:lrs[0]};
+  $("tabs").innerHTML=S.tabs.map((t,i)=>`<button class="${i===cur?"on":""}" data-i="${i}">${esc(t.title)}</button>`).join("");
+  $("head").textContent=`Laptop GPU · runs/${S.tabs[cur].name} · updated ${new Date(S.time*1000).toLocaleTimeString()}`;
+  $("cards").innerHTML=R.map(r=>{const last=r.rows.slice(-1)[0]||{};return `<div class="card"><b>${esc(r.label)}</b><div class="sub" style="font-size:12px">${esc(ARCH[arch(r)])}${r.config?` · ${Number(r.config.parameters).toLocaleString()} parameters`:""}</div>
+    <div class="st ${r.state}">${r.state} · epoch ${last.epoch??0} / ${r.max_total??r.max_epochs}${last.seconds?` · ${(last.seconds/60).toFixed(1)} min`:""}</div></div>`}).join("");
+  const y=window.scrollY;window.CH={};$("body").innerHTML=table()+section("q")+section("ar");window.scrollTo(0,y)}
+async function poll(){try{S=await(await fetch("/status.json")).json();render()}catch(e){$("head").textContent="server not reachable"}}
+document.addEventListener("click",e=>{const b=e.target.closest("[data-i]");if(b){cur=+b.dataset.i;try{localStorage.setItem("archtab",cur)}catch(x){}render()}});
+poll();setInterval(()=>{if(!S||S.tabs.some(t=>t.runs.some(r=>r.state==="running")))poll()},10000);
+</script></body></html>
